@@ -352,11 +352,23 @@ const RoutePathEditPanel = () => {
 
   const [showMembers, setShowMembers] = useState(true);  // Toggle state
 
-  const { path } = useOSMMapStore(state => state.routeEdit)
+  const { path, stops } = useOSMMapStore(state => state.routeEdit)
   const setRoutePath = useOSMMapStore(state => state.setRoutePath)
   const [routingMessage, setRoutingMessage] = useState("");
+  const [replacement, setReplacement] = useState<{ original: Member[]; stops: Member[]; proposed: Member[] }>();
+  const fillGap = useCallback((index: number) => {
+    const { meta, routeEdit } = useOSMMapStore.getState();
+    try {
+      const repaired = new BusNetwork(meta).fillGap(routeEdit.stops, routeEdit.path, index);
+      setRoutePath(repaired);
+      setRoutingMessage(`Checked gap after road ${routeEdit.path[index]["@_ref"]}; other road members are unchanged.`);
+    } catch (error) {
+      setRoutingMessage(error instanceof Error ? error.message : String(error));
+    }
+  }, [setRoutePath]);
   const generatePath = async (load: boolean) => {
     const { meta, routeEdit } = useOSMMapStore.getState();
+    setReplacement(undefined);
     try {
       if (load) {
         setRoutingMessage("Loading the roads between stops…");
@@ -377,7 +389,19 @@ const RoutePathEditPanel = () => {
         return road;
       });
       if (cursor !== routeEdit.path.length) {
-        throw Error("The suggested path would replace existing roads. Remove the incorrect roads first.");
+        const proposed = [...generated];
+        for (let i = 0; i < Math.min(proposed.length, routeEdit.path.length); i++) {
+          if (proposed[i]["@_ref"] !== routeEdit.path[i]["@_ref"]) break;
+          proposed[i] = routeEdit.path[i];
+        }
+        for (let i = 1; i <= Math.min(proposed.length, routeEdit.path.length); i++) {
+          const old = routeEdit.path[routeEdit.path.length - i];
+          if (proposed[proposed.length - i]["@_ref"] !== old["@_ref"]) break;
+          proposed[proposed.length - i] = old;
+        }
+        setReplacement({ original: routeEdit.path, stops: routeEdit.stops, proposed });
+        setRoutingMessage("The new stop order needs a different path. Review it before replacing roads.");
+        return;
       }
       setRoutePath(retained);
       setRoutingMessage("Path added to the draft. Check the highlighted roads against the actual service.");
@@ -406,6 +430,8 @@ const RoutePathEditPanel = () => {
         <div className="w-3">
           {!overlay && <DisplayWayConnectivity member={path} index={index} />}
         </div>
+        {!overlay && index + 1 < path.length && <button className="btn btn-xs"
+          onPointerDown={e => e.stopPropagation()} onClick={() => fillGap(index)}>Fill gap after {member["@_ref"]}</button>}
         <label className="input input-xs input-bordered ml-1 flex items-center gap-1">
           Role:
           <RoleInput
@@ -416,7 +442,7 @@ const RoutePathEditPanel = () => {
         {children}
       </>
     }}
-  </MemberItem>, [handelEditMember, path])
+  </MemberItem>, [fillGap, handelEditMember, path])
 
 
   return <div className="absolute top-0 right-0 card min-h-16 max-h-full overflow-auto p-2 bg-base-100 min-w-96">
@@ -446,6 +472,15 @@ const RoutePathEditPanel = () => {
       </MemberListSelectDelDown>
     )}
     <p role="status">{routingMessage}</p>
+    {replacement && replacement.original === path && replacement.stops === stops && <div>
+      <p>Suggested roads: {replacement.proposed.map(m => m["@_ref"]).join(" → ")}</p>
+      <button className="btn btn-sm" onClick={() => {
+        setRoutePath(replacement.proposed);
+        setReplacement(undefined);
+        setRoutingMessage("Draft path replaced. Check the highlighted roads.");
+      }}>Use suggested roads</button>
+      <button className="btn btn-sm" onClick={() => { setReplacement(undefined); setRoutingMessage(""); }}>Keep existing roads</button>
+    </div>}
     <button className="btn btn-xs" onClick={() => generatePath(true)}>Load surrounding roads and recalculate</button>
     <RoutePathupdateActive />
   </div>

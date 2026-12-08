@@ -1,25 +1,26 @@
 import { faArrowsUpDown } from "@fortawesome/free-solid-svg-icons/faArrowsUpDown";
 import { useOSMMapStore } from "../../../store/osmmeta";
-import { Member, Nd } from "../../../type/osm/meta";
+import { Member, Way } from "../../../type/osm/meta";
 import { faArrowUp } from "@fortawesome/free-solid-svg-icons/faArrowUp";
 import { faArrowDown } from "@fortawesome/free-solid-svg-icons/faArrowDown";
 import { faMinus } from "@fortawesome/free-solid-svg-icons/faMinus";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 
-function ndEq(n1: Nd, n2: Nd) {
-    return n1["@_ref"] === n2["@_ref"];
+function shareEndpoint(first?: Way, second?: Way) {
+    if (!first?.nd?.length || !second?.nd?.length) return false;
+    const a = first.nd[0]["@_ref"], b = first.nd[first.nd.length - 1]["@_ref"];
+    return [second.nd[0], second.nd[second.nd.length - 1]].some(n => n["@_ref"] === a || n["@_ref"] === b);
 }
 
 export default function DisplayWayConnectivity({ member, index }: { member: Member[], index: number }) {
     const way = useOSMMapStore(state => state.meta.way)
-    const cur = way[member[index]["@_ref"]];
-    const pre = way[member[index - 1]?.["@_ref"]] || undefined;
-    const nxt = way[member[index + 1]?.["@_ref"]] || undefined;
-    const preCon = pre && cur && ndEq(pre.nd[pre.nd.length - 1], cur.nd[0])
-    const nxtCon = nxt && cur && ndEq(cur.nd[cur.nd.length - 1], nxt.nd[0]);
+    const roadAt = (i: number) => member[i]?.["@_type"] === "way" ? way[member[i]["@_ref"]] : undefined;
+    const cur = roadAt(index);
+    const preCon = shareEndpoint(roadAt(index - 1), cur);
+    const nxtCon = shareEndpoint(cur, roadAt(index + 1));
     if (preCon && nxtCon) {
         return (
-            <div className="tooltip tooltip-bottom" data-tip="Connected to both sides">
+            <div className="tooltip tooltip-bottom" data-tip="Shares endpoints with both neighbouring roads">
                 <FontAwesomeIcon icon={faArrowsUpDown} />
             </div>
         );
