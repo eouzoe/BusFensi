@@ -2,7 +2,7 @@ import { StateCreator } from "zustand"
 import { OSMMapStore } from "../../store"
 import { commitHelper, createLocalNodeOnWayWithModifierHelper, createLocalNodeWithModifierHelper, createLocalRelationHelper, modifyFeatureHelper, selectFeatureHelper } from "../../helper"
 import { PointWGS84 } from "../../../../utils/geo/types"
-import { Member, Tag } from "../../../../type/osm/meta"
+import { Member, Relation, Tag } from "../../../../type/osm/meta"
 import { NumericString } from "../../../../type/osm/refobj"
 export interface BusEditAction {
     createBusStopSel: (location: PointWGS84, tags: Tag[]) => void;
@@ -16,11 +16,13 @@ export interface BusEditAction {
     cancelEditRoute: () => void,
     setEditStepNC: (step: number) => void,
     saveEditRoute: () => void,
+    acceptVerifiedRoute: (id: NumericString, relation: Relation, key: string) => void,
     setSelectedMaster: (ref: NumericString) => void,
     clearSelectedMaster: () => void
 }
 
 const inBusStop = (m: Member) => m["@_type"] === "node" || m["@_role"]?.startsWith("stop") || m["@_role"]?.startsWith("platform");
+const endOfStops = (members: Member[]) => members.reduce((end, m, index) => inBusStop(m) ? index + 1 : end, 0);
 
 export const createBusEditActionSlice: StateCreator<
     OSMMapStore, [
@@ -67,24 +69,26 @@ export const createBusEditActionSlice: StateCreator<
         })
         selectFeatureHelper(state, "relation", id)
         const members = member || [];
-        const indexes = members.map((item, index) => (inBusStop(item) ? index : -1));
-        const lastIndex = indexes.lastIndexOf(Math.max(...indexes));
+        const boundary = endOfStops(members);
+        state.routeUploadKeys ??= {};
+        state.routeUploadKeys[id] = crypto.randomUUID();
 
         state.routeEdit.editing = id
         state.routeEdit.step = 0
-        state.routeEdit.stops = members.slice(0, lastIndex + 1)
-        state.routeEdit.path = members.slice(lastIndex + 1, members.length)
+        state.routeEdit.stops = members.slice(0, boundary)
+        state.routeEdit.path = members.slice(boundary)
     }),
     setEditRoute: (id) => set(state => {
         commitHelper(state)
         const members = state.meta.relation?.[id].member || [];
-        const indexes = members.map((item, index) => (inBusStop(item) ? index : -1));
-        const lastIndex = indexes.lastIndexOf(Math.max(...indexes));
+        const boundary = endOfStops(members);
+        state.routeUploadKeys ??= {};
+        state.routeUploadKeys[id] ??= Number(id) > 0 ? `relation-${id}` : crypto.randomUUID();
 
         state.routeEdit.editing = id
         state.routeEdit.step = 0
-        state.routeEdit.stops = members.slice(0, lastIndex + 1)
-        state.routeEdit.path = members.slice(lastIndex + 1, members.length)
+        state.routeEdit.stops = members.slice(0, boundary)
+        state.routeEdit.path = members.slice(boundary)
     }),
     cancelEditRoute: () => set(state => {
         commitHelper(state)
@@ -120,6 +124,33 @@ export const createBusEditActionSlice: StateCreator<
         state.routeEdit.stops = [];
         state.routeEdit.path = [];
         state.routeEdit.selectedMaster = undefined;
+    }),
+    acceptVerifiedRoute: (id, relation, key) => set(state => {
+        const local = state.meta.relation[id];
+        if (!local || state.routeUploadKeys?.[id] !== key) return;
+        const remoteId = relation["@_id"];
+        if (remoteId === id && Number(local["@_version"] ?? 0) >= Number(relation["@_version"])) return;
+        if (remoteId !== id) {
+            delete state.meta.relation[id];
+            for (const parent of Object.values(state.meta.relation)) {
+                for (const m of parent.member ?? []) {
+                    if (m["@_type"] === "relation" && m["@_ref"] === id) m["@_ref"] = remoteId;
+                }
+            }
+            for (const ref of [...state.selectedRef, state.activeRef]) {
+                if (ref?.type === "relation" && ref.id === id) ref.id = remoteId;
+            }
+            if (state.routeEdit.editing === id) state.routeEdit.editing = remoteId;
+        }
+        const localTags = local.tag ?? [];
+        const tagsChanged = localTags.length !== (relation.tag ?? []).length || localTags.some(tag =>
+            !relation.tag?.some(remote => tag["@_k"] === remote["@_k"] && tag["@_v"] === remote["@_v"]));
+        state.meta.relation[remoteId] = { ...relation, "@_localStates": local["@_localStates"] };
+        if (tagsChanged) {
+            state.meta.relation[remoteId].tag = localTags;
+            state.meta.relation[remoteId]["@_action"] = "modify";
+        }
+        state.routeUploadKeys[remoteId] = key;
     }),
     setSelectedMaster: (ref) => set(state => {
         state.routeEdit.selectedMaster = ref

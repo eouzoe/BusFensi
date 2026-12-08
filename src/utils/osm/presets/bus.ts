@@ -185,6 +185,7 @@ export const routePresetCN: FeaturePreset = {
         // Row 2: Two entries for route=bus and route=trolleybus
         {
             '@_k': 'route',
+            '@_v': 'bus',
             importance: 'required',
             description: '将该关系线路设为一条公交/有轨电车线路。(bus/trolleybus)',
             example: 'bus'
