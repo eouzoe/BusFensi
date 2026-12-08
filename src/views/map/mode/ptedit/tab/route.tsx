@@ -34,6 +34,7 @@ import { useShallow } from "zustand/shallow";
 import { RouteEditWayStateMachine } from "../../../stateMachine/ptEdit/routeEditWay";
 import { UndoRedoStateMachine } from "../../../stateMachine/slice/util/UndoRedoStateMachine";
 import { DrawModeStateMacine } from "../../../stateMachine/ptEdit/drawMode";
+import { BusNetwork } from "../../../../../utils/osm/busRouting";
 
 const STEPS_HEIGHT = 72
 
@@ -297,6 +298,31 @@ const RoutePathEditPanel = () => {
 
   const { path } = useOSMMapStore(state => state.routeEdit)
   const setRoutePath = useOSMMapStore(state => state.setRoutePath)
+  const [routingMessage, setRoutingMessage] = useState("");
+  const generatePath = () => {
+    const { meta, routeEdit } = useOSMMapStore.getState();
+    try {
+      const network = new BusNetwork(meta);
+      const generated = network.generate(routeEdit.stops);
+      network.validate(routeEdit.stops, generated);
+      let cursor = 0;
+      const retained = generated.map(road => {
+        const existing = routeEdit.path[cursor];
+        if (existing?.["@_type"] === "way" && existing["@_ref"] === road["@_ref"]) {
+          cursor++;
+          return existing;
+        }
+        return road;
+      });
+      if (cursor !== routeEdit.path.length) {
+        throw Error("The suggested path would replace existing roads. Remove the incorrect roads first.");
+      }
+      setRoutePath(retained);
+      setRoutingMessage("Path added to the draft. Check the highlighted roads against the actual service.");
+    } catch (error) {
+      setRoutingMessage(error instanceof Error ? error.message : String(error));
+    }
+  };
   const handelEditMember = useCallback((type: "node" | "way" | "relation", ref: string, text: string) => {
     console.debug('edit', type, ref, text)
     setRoutePath(path.map(m => {
@@ -334,6 +360,7 @@ const RoutePathEditPanel = () => {
   return <div className="absolute top-0 right-0 card min-h-16 max-h-full overflow-auto p-2 bg-base-100 min-w-96">
     <div className="flex justify-between items-center">
       <h3>Path members (click to show/hide)</h3>
+      <button onClick={generatePath} className="btn btn-sm btn-primary">Find path from stops</button>
       <button
         onClick={() => setShowMembers(!showMembers)}
         className="btn btn-sm btn-ghost btn-circle"
@@ -356,6 +383,7 @@ const RoutePathEditPanel = () => {
         {memberItemRender}
       </MemberListSelectDelDown>
     )}
+    <p role="status">{routingMessage}</p>
     <RoutePathupdateActive />
   </div>
 }

@@ -128,7 +128,7 @@ export function filterHighway(
 
     // Process highway relation
     Object.values(relations).forEach((relation) => {
-        if (getPropFromTags("highway", relation.tag)) {
+        if (getPropFromTags("type", relation.tag) === "restriction" || getPropFromTags("highway", relation.tag)) {
             collectMembers(relation["@_id"], "relation");
         }
     });

@@ -42,7 +42,9 @@ export class RouteAddStopStateMachine extends BaseStateMachine<AllStateMachineEv
                 if (routeEdit.stops.some(match) && !event.ctrlKey) { // purge
                     setRouteStop(routeEdit.stops.filter(m => !match(m)))
                 } else {
-                    setRouteStop([...routeEdit.stops, { '@_ref': target.id, "@_type": target.type }])
+                    const node = this.context.store.meta.getState().meta.node[target.id];
+                    const platform = node?.tag?.some(tag => tag["@_v"] === "platform" || tag["@_v"] === "bus_stop");
+                    setRouteStop([...routeEdit.stops, { '@_ref': target.id, "@_type": target.type, "@_role": platform ? "platform" : "stop" }])
                 }
             },
             onLeftClick: (target, event) => {
