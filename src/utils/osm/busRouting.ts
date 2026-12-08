@@ -2,7 +2,7 @@ import type { Member, Node, Relation, Tag, Way } from "../../type/osm/meta";
 import type { FeatureMetaGroup, NumericString } from "../../type/osm/refobj";
 
 type Id = NumericString;
-type Edge = { from: Id; to: Id; way: Way; index: number; step: number; metres: number };
+type Edge = { from: Id; to: Id; way: Way; index: number; until: number; step: number; metres: number };
 type Visit = { edge: Edge; previous?: Visit; distance: number };
 const permitted = new Set(["yes", "designated", "permissive", "official"]);
 const roads = /^(motorway|trunk|primary|secondary|tertiary)(_link)?$|^(residential|unclassified|service|living_street|busway|bus_guideway|road)$/;
@@ -49,8 +49,27 @@ function member(way: Way): Member {
     return { "@_type": "way", "@_ref": way["@_id"], "@_role": "" };
 }
 
+function wholeWays(path: Edge[]) {
+    const result: Member[] = [];
+    for (let start = 0; start < path.length;) {
+        let end = start + 1;
+        const first = path[start];
+        while (end < path.length && path[end].way === first.way && path[end].step === first.step
+            && path[end].index === path[end - 1].until) end++;
+        const last = first.way.nd.length - 1;
+        if (first.index !== (first.step === 1 ? 0 : last) || path[end - 1].until !== (first.step === 1 ? last : 0)) {
+            throw Error(`Way ${first.way["@_id"]} must be split before this path can be used.`);
+        }
+        result.push(member(first.way));
+        start = end;
+    }
+    return result;
+}
+
 export class BusNetwork {
     private outgoing = new Map<Id, Edge[]>();
+    private roadNodes = new Set<Id>();
+    private snapped = new Map<Id, Id>();
     private restrictions = new Map<Id, { via?: Id; targets: Set<Id>; rule: string }[]>();
 
     constructor(private meta: FeatureMetaGroup) {
@@ -65,8 +84,10 @@ export class BusNetwork {
                     if (nodeTags.barrier && !["no", "entrance", "cattle_grid"].includes(nodeTags.barrier)
                         && !permitted.has(nodeTags.bus ?? nodeTags.psv ?? nodeTags.motor_vehicle ?? nodeTags.access)) continue;
                     const edges = this.outgoing.get(from) ?? [];
-                    edges.push({ from, to, way, index, step, metres: distance(meta.node[from], meta.node[to]) });
+                    edges.push({ from, to, way, index, until: index + step, step, metres: distance(meta.node[from], meta.node[to]) });
                     this.outgoing.set(from, edges);
+                    this.roadNodes.add(from);
+                    this.roadNodes.add(to);
                 }
             }
         }
@@ -99,20 +120,53 @@ export class BusNetwork {
         const id = stop["@_ref"];
         const node = this.meta.node[id];
         if (stop["@_type"] !== "node" || !node) throw Error(`Load stop ${id} as a map node first.`);
-        if (this.outgoing.has(id) || Object.values(this.meta.way).some(w => directions(w).length && w.nd?.some(n => n["@_ref"] === id))) return id;
-        const candidates = new Map<Id, number>();
-        for (const edges of this.outgoing.values()) {
-            for (const edge of edges) {
-                for (const ref of [edge.from, edge.to]) {
-                    if (!candidates.has(ref)) candidates.set(ref, distance(node, this.meta.node[ref]));
-                }
+        if (this.roadNodes.has(id)) return id;
+        const known = this.snapped.get(id);
+        if (known) return known;
+        const scale = Math.cos(node["@_lat"] * Math.PI / 180);
+        const candidates: { way: Way; at: number; offset: number; endpoint?: Id }[] = [];
+        for (const way of Object.values(this.meta.way)) {
+            if (!directions(way).length) continue;
+            for (let i = 0; i < way.nd.length - 1; i++) {
+                const a = this.meta.node[way.nd[i]["@_ref"]], b = this.meta.node[way.nd[i + 1]["@_ref"]];
+                if (!a || !b) continue;
+                const x = (node["@_lon"] - a["@_lon"]) * scale, y = node["@_lat"] - a["@_lat"];
+                const dx = (b["@_lon"] - a["@_lon"]) * scale, dy = b["@_lat"] - a["@_lat"];
+                const length = dx * dx + dy * dy;
+                if (!length) continue;
+                const fraction = Math.min(1, Math.max(0, (x * dx + y * dy) / length));
+                const offset = 111195 * Math.hypot(x - fraction * dx, y - fraction * dy);
+                if (offset > 35) continue;
+                const metres = 111195 * Math.sqrt(length);
+                const endpoint = fraction * metres < 1 ? a["@_id"] : (1 - fraction) * metres < 1 ? b["@_id"] : undefined;
+                candidates.push({ way, at: i + fraction, offset, endpoint });
             }
         }
-        const nearest = [...candidates].sort((a, b) => a[1] - b[1]);
-        if (!nearest.length || nearest[0][1] > 35 || (nearest[1] && nearest[1][1] < nearest[0][1] + 3)) {
-            throw Error(`Stop ${id} has no unambiguous nearby road node. Select its stop position.`);
+        candidates.sort((a, b) => a.offset - b.offset);
+        const [near] = candidates;
+        if (!near || candidates.slice(1).some(c => c.offset < near.offset + 2 && (!near.endpoint || c.endpoint !== near.endpoint))) {
+            throw Error(`Stop ${id} has no unambiguous nearby road. Select its stop position.`);
         }
-        return nearest[0][0];
+        if (near.endpoint) return near.endpoint;
+        const parts: Edge[] = [];
+        for (const edges of this.outgoing.values()) {
+            for (const e of edges) {
+                if (e.way !== near.way) continue;
+                if (e.index === near.at) return e.from;
+                if (Math.min(e.index, e.until) < near.at && near.at < Math.max(e.index, e.until)) parts.push(e);
+            }
+        }
+        if (!parts.length) throw Error(`Stop ${id} is on an inaccessible road.`);
+        const onwards: Edge[] = [];
+        for (const e of parts) {
+            const metres = e.metres * (near.at - e.index) / (e.until - e.index);
+            const edges = this.outgoing.get(e.from)!;
+            edges[edges.indexOf(e)] = { ...e, to: id, until: near.at, metres };
+            onwards.push({ ...e, from: id, index: near.at, metres: e.metres - metres });
+        }
+        this.outgoing.set(id, onwards);
+        this.snapped.set(id, id);
+        return id;
     }
 
     private leg(from: Id, to: Id, previous?: Edge): Edge[] | undefined {
@@ -153,18 +207,35 @@ export class BusNetwork {
             if (!edges) throw Error(`No bus path from stop ${stops[i - 1]["@_ref"]} to ${stops[i]["@_ref"]} on the loaded roads.`);
             for (const edge of edges) path.push(edge);
         }
-        const result: Member[] = [];
-        for (let start = 0; start < path.length;) {
-            let end = start + 1;
-            const first = path[start];
-            while (end < path.length && path[end].way === first.way && path[end].step === first.step
-                && path[end].index === path[end - 1].index + first.step) end++;
-            if (end - start !== first.way.nd.length - 1) throw Error(`Way ${first.way["@_id"]} must be split before this path can be used.`);
-            result.push(member(first.way));
-            start = end;
-        }
+        const result = wholeWays(path);
         if (!result.length) throw Error("The stops do not span a road.");
         return result;
+    }
+
+    fillGap(stops: Member[], path: Member[], after: number): Member[] {
+        stops.forEach(stop => this.anchor(stop));
+        const left = this.meta.way[path[after]?.["@_ref"]], right = this.meta.way[path[after + 1]?.["@_ref"]];
+        if (!left || !right) throw Error("Load both roads around the gap.");
+        let best: { metres: number; members: Member[] } | undefined;
+        for (const step of directions(left)) {
+            const end = step === 1 ? left.nd.length - 1 : 0;
+            const previous = [...this.outgoing.values()].flat().find(e => e.way === left && e.step === step && e.until === end);
+            if (!previous) continue;
+            for (const nextStep of directions(right)) {
+                const start = right.nd[nextStep === 1 ? 0 : right.nd.length - 1]?.["@_ref"];
+                const edges = this.leg(previous.to, start, previous);
+                if (!edges) continue;
+                const metres = edges.reduce((sum, edge) => sum + edge.metres, 0);
+                if (metres >= (best?.metres ?? Infinity)) continue;
+                try {
+                    const members = [...path.slice(0, after + 1), ...wholeWays(edges), ...path.slice(after + 1)];
+                    this.validate(stops, members);
+                    best = { members, metres };
+                } catch { continue; }
+            }
+        }
+        if (!best) throw Error("No complete legal repair was found between these roads. Review the path manually.");
+        return best.members;
     }
 
     validate(stops: Member[], path: Member[]) {
@@ -184,11 +255,13 @@ export class BusNetwork {
                 && (e.index === (e.step === 1 ? 0 : way.nd.length - 1)));
             if (starts.length !== 1) throw Error(`Disconnected, ambiguous or prohibited traversal at road ${item["@_ref"]}.`);
             const first = starts[0];
-            for (let i = first.index; i + first.step >= 0 && i + first.step < way.nd.length; i += first.step) {
+            const end = first.step === 1 ? way.nd.length - 1 : 0;
+            for (let i = first.index; i !== end;) {
                 const edge = this.outgoing.get(node)?.find(e => e.way === way && e.index === i && e.step === first.step);
                 if (!edge || !this.mayTurn(previous, edge)) throw Error(`Bus access is restricted on road ${item["@_ref"]}.`);
                 if (previous?.way === way && previous.from === edge.to && !atStop) throw Error(`Unexpected reversal on road ${item["@_ref"]}.`);
                 previous = edge;
+                i = edge.until;
                 node = edge.to;
                 arrive();
             }
