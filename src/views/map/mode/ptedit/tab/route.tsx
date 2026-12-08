@@ -35,8 +35,27 @@ import { RouteEditWayStateMachine } from "../../../stateMachine/ptEdit/routeEdit
 import { UndoRedoStateMachine } from "../../../stateMachine/slice/util/UndoRedoStateMachine";
 import { DrawModeStateMacine } from "../../../stateMachine/ptEdit/drawMode";
 import { BusNetwork } from "../../../../../utils/osm/busRouting";
+import { developmentMode } from "../../../../../api/osm/development";
+import { RouteSubmission } from "../../../components/routeEdit/RouteSubmission";
+import { fullRoute } from "../../../../../api/osm/apiv0.6";
+import { indexArea, routeArea } from "../../../../../api/osm/routeArea";
+import type { FeatureMetaGroup } from "../../../../../type/osm/refobj";
 
 const STEPS_HEIGHT = 72
+
+function addLoadedArea(area: FeatureMetaGroup) {
+  const { meta, addFeatureMetaBatch } = useOSMMapStore.getState();
+  for (const node of Object.values(area.node)) {
+    node["@_lat"] = Number(node["@_lat"]);
+    node["@_lon"] = Number(node["@_lon"]);
+  }
+  const nodes = Object.values(area.node).filter(n => !meta.node[n["@_id"]]);
+  const ways = Object.values(area.way).filter(w => !meta.way[w["@_id"]]);
+  const relations = Object.values(area.relation).filter(r => r.member && !meta.relation[r["@_id"]]);
+  if (nodes.length) addFeatureMetaBatch("node", nodes);
+  if (ways.length) addFeatureMetaBatch("way", ways);
+  if (relations.length) addFeatureMetaBatch("relation", relations);
+}
 
 interface BusEditTabProps {
   width: number;
@@ -50,9 +69,28 @@ const CreateOrSelectRoute = () => {
   const route = useOSMMapStore((state) => state.routeEdit.editing)
   const relations = useOSMMapStore((state) => state.meta.relation) || {};
   const confirmModal = createConfirmation(CreateFeatureTagConfirm);
+  const [remoteId, setRemoteId] = useState(() => new URLSearchParams(location.search).get("relation") ?? "");
+  const [loadMessage, setLoadMessage] = useState("");
+  const openRoute = async () => {
+    try {
+      const id = remoteId.trim() as NumericString;
+      const area = indexArea(await fullRoute(useSettingsStore.getState().osmAPI.BASEURL, id));
+      const target = area.relation[id];
+      if (!target?.tag?.some(t => t["@_k"] === "route" && t["@_v"] === "bus")) throw Error("This relation is not a bus route.");
+      addLoadedArea(area);
+      const first = target.member.find(m => m["@_type"] === "node" && area.node[m["@_ref"]]);
+      if (first) {
+        const node = area.node[first["@_ref"]];
+        useMapViewStore.getState().setViewpoint({ lat: node["@_lat"], lon: node["@_lon"] });
+        useMapViewStore.getState().setZoom(17);
+      }
+      setEditRoute(id);
+      setLoadMessage("");
+    } catch (error) { setLoadMessage(error instanceof Error ? error.message : String(error)); }
+  };
 
   const handleCreateRoute = async () => {
-    const ret = await confirmModal({ title: "Create Bus stop (Preset CN)", preset: routePresetCN });
+    const ret = await confirmModal({ title: "Create bus route (Preset CN)", preset: routePresetCN });
     if (ret?.tag) {
       console.debug("created route", ret);
       createEditRoute(ret.tag, ret.member);
@@ -110,6 +148,9 @@ const CreateOrSelectRoute = () => {
       </button>
 
       <div className="divider mb-4">OR</div>
+      <label>OSM relation ID<input className="input input-bordered" value={remoteId} onChange={e => setRemoteId(e.target.value)} /></label>
+      <button className="btn btn-sm" disabled={!remoteId.trim()} onClick={openRoute}>Open bus relation</button>
+      <p role="status">{loadMessage}</p>
 
       <div className="space-y-4">
         <h3 className="font-medium text-base">Existing Routes</h3>
@@ -194,6 +235,10 @@ const BusStopPanel = () => {
 
   const { stops } = useOSMMapStore(state => state.routeEdit)
   const setStops = useOSMMapStore(state => state.setRouteStop)
+  const nodes = useOSMMapStore(state => state.meta.node);
+  const stopOptions = useMemo(() => Object.values(nodes).filter(node => node.tag?.some(tag =>
+    (tag["@_k"] === "public_transport" && ["stop_position", "platform"].includes(tag["@_v"]))
+    || (tag["@_k"] === "highway" && tag["@_v"] === "bus_stop"))), [nodes]);
   const handelEditMember = useCallback((type: "node" | "way" | "relation", ref: string, text: string) => {
     console.debug('edit', type, ref, text)
     setStops(stops.map(m => {
@@ -251,6 +296,17 @@ const BusStopPanel = () => {
       </MemberListSelectDelDown>
     )}
     <BusStopUpdateActive />
+    <label>Add a loaded stop in service order
+      <select className="select select-bordered select-sm w-full" value="" onChange={e => {
+        const node = nodes[e.target.value as NumericString];
+        if (!node) return;
+        const role = node.tag?.some(t => t["@_k"] === "public_transport" && t["@_v"] === "stop_position") ? "stop" : "platform";
+        setStops([...stops, { "@_type": "node", "@_ref": node["@_id"], "@_role": role }]);
+      }}>
+        <option value="">Select a stop…</option>
+        {stopOptions.map(n => <option key={n["@_id"]} value={n["@_id"]}>{getName(n.tag) || "Stop"} · {n["@_id"]}</option>)}
+      </select>
+    </label>
   </div>
 }
 
@@ -299,10 +355,16 @@ const RoutePathEditPanel = () => {
   const { path } = useOSMMapStore(state => state.routeEdit)
   const setRoutePath = useOSMMapStore(state => state.setRoutePath)
   const [routingMessage, setRoutingMessage] = useState("");
-  const generatePath = () => {
+  const generatePath = async (load: boolean) => {
     const { meta, routeEdit } = useOSMMapStore.getState();
     try {
-      const network = new BusNetwork(meta);
+      if (load) {
+        setRoutingMessage("Loading the roads between stops…");
+        const area = await routeArea(useSettingsStore.getState().osmAPI.BASEURL, meta, routeEdit.stops, routeEdit.path);
+        addLoadedArea(indexArea(area));
+        if (useOSMMapStore.getState().routeEdit !== routeEdit) throw Error("The draft changed. Find the path again.");
+      }
+      const network = new BusNetwork(useOSMMapStore.getState().meta);
       const generated = network.generate(routeEdit.stops);
       network.validate(routeEdit.stops, generated);
       let cursor = 0;
@@ -360,7 +422,7 @@ const RoutePathEditPanel = () => {
   return <div className="absolute top-0 right-0 card min-h-16 max-h-full overflow-auto p-2 bg-base-100 min-w-96">
     <div className="flex justify-between items-center">
       <h3>Path members (click to show/hide)</h3>
-      <button onClick={generatePath} className="btn btn-sm btn-primary">Find path from stops</button>
+      <button onClick={() => generatePath(false)} className="btn btn-sm btn-primary">Find path from stops</button>
       <button
         onClick={() => setShowMembers(!showMembers)}
         className="btn btn-sm btn-ghost btn-circle"
@@ -384,6 +446,7 @@ const RoutePathEditPanel = () => {
       </MemberListSelectDelDown>
     )}
     <p role="status">{routingMessage}</p>
+    <button className="btn btn-xs" onClick={() => generatePath(true)}>Load surrounding roads and recalculate</button>
     <RoutePathupdateActive />
   </div>
 }
@@ -607,7 +670,7 @@ const SaveRouteStage = () => {
   const modifyFeatureMetaNC = useOSMMapStore(state => state.modifyFeatureMetaNC);
   const setStep = useOSMMapStore(state => state.setEditStepNC);
   const meta = useOSMMapStore(state => routeId && state.meta.relation[routeId]);
-  const [editedTags, setEditedTags] = useState<Tag[]>(meta?.tag || []);
+  const uploadKey = useOSMMapStore(state => routeId && state.routeUploadKeys?.[routeId]);
 
   const { undo } = useOSMMapStore.temporal.getState();
 
@@ -644,9 +707,9 @@ const SaveRouteStage = () => {
       <div className="mb-6">
         <h3 className="font-medium mb-2">Route Tags</h3>
         <Tags
-          tags={editedTags}
-          setTags={setEditedTags}
-          commitChange={() => modifyFeatureMetaNC("relation", meta["@_id"]!, r => r.tag = editedTags)}
+          tags={meta.tag ?? []}
+          setTags={(tags: Tag[]) => modifyFeatureMetaNC("relation", meta["@_id"], r => { r.tag = tags; })}
+          commitChange={useOSMMapStore.getState().commit}
         />
       </div>
 
@@ -685,9 +748,10 @@ const SaveRouteStage = () => {
           onClick={handleSave}
           className="btn btn-primary"
         >
-          Save Changes
+          Save local draft
         </button>
       </div>
+      {developmentMode && routeId && uploadKey && <RouteSubmission id={routeId} uploadKey={uploadKey} />}
     </div>
   );
 };

@@ -1,7 +1,7 @@
 // from: https://wiki.openstreetmap.org/wiki/API_v0.6
 
 import { XMLParser } from 'fast-xml-parser';
-import { Node, OSMV06BatchFeatureObj, OSMV06BBoxObj, OSMV06FeatureObj, Relation, Way } from '../../type/osm/meta';
+import { Node, OSMV06BatchFeatureObj, OSMV06BBoxObj, Relation, Way } from '../../type/osm/meta';
 import { T2Arr } from '../../utils/helper/object';
 
 const ALWAYS_ARRAY = [
@@ -75,8 +75,8 @@ export async function bbox(
  * @returns A Promise that resolves to the fetched OSM node.
  */
 export async function fetchNode(baseurl: string, id: string): Promise<Node> {
-    const data: OSMV06FeatureObj = await baseget(baseurl, `/api/0.6/node/${id}`);
-    const node = data.osm.node
+    const data: OSMV06BatchFeatureObj = await baseget(baseurl, `/api/0.6/node/${id}`);
+    const node = T2Arr(data.osm.node)[0];
     node['@_lon'] = Number(node['@_lon'])
     node['@_lat'] = Number(node['@_lat'])
     return node;
@@ -90,7 +90,7 @@ export async function fetchNode(baseurl: string, id: string): Promise<Node> {
  * @returns A Promise that resolves to the fetched OSM way.
  */
 export async function fetchWay(baseurl: string, id: string): Promise<Way> {
-    return (await baseget(baseurl, `/api/0.6/way/${id}`) as OSMV06FeatureObj).osm.way;
+    return T2Arr((await baseget(baseurl, `/api/0.6/way/${id}`) as OSMV06BatchFeatureObj).osm.way)[0];
 }
 
 /**
@@ -101,7 +101,13 @@ export async function fetchWay(baseurl: string, id: string): Promise<Way> {
  * @returns A Promise that resolves to the fetched OSM relation.
  */
 export async function fetchRelation(baseurl: string, id: string): Promise<Relation> {
-    return (await baseget(baseurl, `/api/0.6/relation/${id}`) as OSMV06FeatureObj).osm.relation;
+    return T2Arr((await baseget(baseurl, `/api/0.6/relation/${id}`) as OSMV06BatchFeatureObj).osm.relation)[0];
+}
+
+export async function fullRoute(baseurl: string, id: string): Promise<OSMV06BatchFeatureObj["osm"]> {
+    if (!/^[1-9]\d*$/.test(id)) throw Error("Enter a positive OSM relation ID.");
+    const data: OSMV06BatchFeatureObj = await baseget(baseurl, `/api/0.6/relation/${id}/full`);
+    return data.osm;
 }
 
 /**
