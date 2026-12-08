@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSettingsStore } from "../../../store/settings";
 import { cn } from "../../../utils/helper/object";
 import { useOSMMapStore } from "../../../store/osmmeta";
+import { developmentMode } from "../../../api/osm/development";
 
 export function SettingsEditModal({ open, onClose }: { open: boolean, onClose: () => void }) {
     const { updateSettingsAction, ...settings } = useSettingsStore()
@@ -24,7 +25,8 @@ export function SettingsEditModal({ open, onClose }: { open: boolean, onClose: (
                 </label>
                 <input
                     type="text"
-                    value={newSettings.osmAPI.BASEURL}
+                     value={newSettings.osmAPI.BASEURL}
+                     disabled={developmentMode}
                     onChange={(e) =>
                         setNewSettings({
                             ...newSettings,

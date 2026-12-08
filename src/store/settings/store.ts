@@ -2,11 +2,12 @@ import { create } from "zustand";
 import { createSettingsActionSlice, SettingsAction } from "./action";
 import { initialState, SettingsState } from "./initialState";
 import { createJSONStorage, devtools, persist } from "zustand/middleware";
+import { developmentMode } from "../../api/osm/development";
 
 export type SettingsStore = SettingsAction & SettingsState
 
 const storageOptions = {
-    name: 'settingStore',
+    name: developmentMode ? 'settingStore.dev' : 'settingStore',
     storage: createJSONStorage<SettingsStore>(() => localStorage),
 }
 

@@ -11,6 +11,7 @@ import { createRemoteApiActionSlice, RemoteApiAction } from "./slice/remote/acti
 import { BusEditAction, createBusEditActionSlice } from "./slice/bus/action";
 import { createOSMMetaActionSlice, OSMMetaAction } from "./action";
 import { createIDBStorage } from "../../utils/zustand/idbStorage";
+import { developmentMode } from "../../api/osm/development";
 
 export type OSMMapStore = OSMMapState
     & CommitAction
@@ -53,7 +54,7 @@ export const useOSMMapStore = create<OSMMapStore>()(
             {
                 name: 'OSMMapStateStore',
                 storage: createIDBStorage({
-                    dbName: 'osm-map-store-db',
+                    dbName: developmentMode ? 'osm-map-store-db-dev' : 'osm-map-store-db',
                     storeName: 'osm-map-state',
                 }),
                 partialize: (state) => {
