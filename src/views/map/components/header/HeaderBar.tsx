@@ -1,5 +1,6 @@
 import { ReactElement } from "react";
 import { HeaderToolbar } from "./HeaderToolBar";
+import { DevelopmentSession } from "./DevelopmentSession";
 import { ThemeToggleButton } from "../../../../components/layout/ThemeToggleBtn";
 
 function ThemeToggle() {
@@ -17,7 +18,8 @@ export function HeaderBar({ height, leftSlot }: { height: number, leftSlot: Reac
         <div className="flex-1">
             {leftSlot}
         </div>
-        <div className="flex-none">
+    <div className="flex-none">
+        <DevelopmentSession />
             <HeaderToolbar/>
             <ThemeToggle />
         </div>

@@ -11,6 +11,7 @@ import BusEditTab from "./tab/bus"
 import RouteEditTab from "./tab/route";
 import OutlineView from "../../../outline";
 import { RouteMasterTab } from "./tab/routeMaster";
+import { developmentMode } from "../../../../api/osm/development";
 
 function PtEditTabs({ width, height, children }: { width: number, height: number, children: ReactNode }) {
     return <div className="bg-base-100 border-r-2 border-r-base-300 flex flex-col"
@@ -39,7 +40,7 @@ function PtEditView({ width, height }: ViewFCProps) {
         stage: () => <RouteMasterTab width={width - TABS_WIDTH} height={height} />
     }], [width, height])
 
-    const [active, setActive] = useState(0);
+    const [active, setActive] = useState(() => developmentMode && sessionStorage.getItem("busfensi.dev.tab") === "route" ? 1 : 0);
 
     return <div
         className="flex flex-row"
@@ -47,7 +48,10 @@ function PtEditView({ width, height }: ViewFCProps) {
         onContextMenu={(e) => e.preventDefault()}>
         <PtEditTabs width={TABS_WIDTH} height={height} >
             {tabs.map((tab, index) => <div key={index} className="tooltip tooltip-right mx-auto mt-1" data-tip={tab.tooltip}>
-                <button onClick={() => setActive(index)} className={cn("btn btn-ghost btn-square btn-sm", index === active && "btn-active")}>{tab.icon}</button>
+                <button aria-label={tab.tooltip} onClick={() => {
+                    if (developmentMode) sessionStorage.setItem("busfensi.dev.tab", index === 1 ? "route" : "other");
+                    setActive(index);
+                }} className={cn("btn btn-ghost btn-square btn-sm", index === active && "btn-active")}>{tab.icon}</button>
             </div>)}
         </PtEditTabs>
         <div className="relative" style={{ height, width: width - TABS_WIDTH }}>

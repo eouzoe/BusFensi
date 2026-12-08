@@ -1,3 +1,5 @@
+import { developmentMode, developmentSite } from "../../api/osm/development";
+
 export interface SettingsState {
     osmAPI: {
         BASEURL: string,
@@ -20,7 +22,7 @@ export interface SettingsState {
 
 export const initialState: SettingsState = {
     osmAPI: {
-        BASEURL: 'https://api.openstreetmap.org',
+        BASEURL: developmentMode ? developmentSite : 'https://api.openstreetmap.org',
         TILE_SOURCE: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
     },
     view: {
