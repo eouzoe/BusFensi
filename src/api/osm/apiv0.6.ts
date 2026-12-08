@@ -62,6 +62,8 @@ export async function bbox(
         return node
     });
 
+    data.osm.way = T2Arr(data.osm.way);
+    data.osm.relation = T2Arr(data.osm.relation);
     return data;
 }
 
